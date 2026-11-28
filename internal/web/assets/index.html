@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管廊机器人 · 增量同步</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>地下管廊 · 机器人增量同步</h1>
+  </div>
+  <div class="head-stats" id="headStats">
+    <div class="hs"><label>总传输</label><b id="hsTransfer">—</b></div>
+    <div class="hs"><label>整份重传</label><b id="hsFull">—</b></div>
+    <div class="hs"><label>节省</label><b id="hsSave">—</b></div>
+    <div class="hs"><label>带宽</label><b id="hsBw">—</b></div>
+  </div>
+  <div class="head-actions">
+    <button id="btnStart" class="primary">开始同步</button>
+    <button id="btnPause">暂停</button>
+    <button id="btnDiff" title="只比对不传数据">只比对</button>
+    <select id="demoRound" title="自测：生成本轮源文件变化"></select>
+    <button id="btnMutate" title="把中心机房的文件改一轮（插入/删除/改写/追加/改名/小文件/新模型）">制造变化</button>
+    <button id="btnFault" title="断网 5 秒">断网 5s</button>
+    <a id="btnExport" class="button" href="/api/export">导出报告</a>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="sync">同步状态</button>
+  <button class="tab" data-tab="diff">只比对</button>
+  <button class="tab" data-tab="bench">块大小对比</button>
+  <button class="tab" data-tab="slow">最慢文件</button>
+  <button class="tab" data-tab="rules">规则与设置</button>
+  <button class="tab" data-tab="report">报告</button>
+</nav>
+
+<main>
+<section id="tab-sync" class="tabpane active">
+  <div class="robot-grid" id="robotGrid"></div>
+  <div class="legend">
+    <span class="lg reuse">复用本地数据</span>
+    <span class="lg new">本次新传</span>
+    <span class="lg coarse">粗层匹配复用</span>
+  </div>
+</section>
+
+<section id="tab-diff" class="tabpane">
+  <div class="toolbar">
+    <span id="diffSummary" class="muted">尚未比对</span>
+    <button id="btnDiffRun" class="primary">运行只比对</button>
+  </div>
+  <div class="tablewrap">
+  <table class="grid" id="diffTable">
+    <thead><tr><th>机器人</th><th>文件</th><th>状态</th><th>大小</th><th>差异字节</th><th>可复用</th><th>需新传</th><th>占比</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+</section>
+
+<section id="tab-bench" class="tabpane">
+  <div class="toolbar">
+    <span class="muted">在真实语料上跑不同切块大小，比较传输量与计算耗时。</span>
+    <button id="btnBench" class="primary">跑对比</button>
+    <span id="benchStatus" class="muted"></span>
+  </div>
+  <div id="benchChart" class="chart"></div>
+  <div class="tablewrap">
+  <table class="grid" id="benchTable">
+    <thead><tr><th>切块</th><th>文件数</th><th>总大小</th><th>新传</th><th>复用</th><th>新传/整份</th><th>比对耗时</th><th>切块耗时</th><th>层数</th><th>查询块数</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+</section>
+
+<section id="tab-slow" class="tabpane">
+  <div class="toolbar">
+    <label>机器人 <select id="slowRobot"><option value="">全部</option></select></label>
+    <label>文件过滤 <input id="slowFilter" placeholder="通配符，如 maps/*"></label>
+    <label>排序 <select id="slowSort">
+      <option value="elapsed">耗时</option>
+      <option value="bytes">传输字节</option>
+      <option value="size">文件大小</option>
+    </select></label>
+    <span id="slowHint" class="muted"></span>
+  </div>
+  <div class="tablewrap">
+  <table class="grid" id="slowTable">
+    <thead><tr><th>机器人</th><th>文件</th><th>耗时 ms</th><th>比对</th><th>传输</th><th>校验</th><th>传输字节</th><th>新传</th><th>复用</th><th>大小</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+</section>
+
+<section id="tab-rules" class="tabpane">
+  <div class="rules">
+    <fieldset>
+      <legend>排除规则（每行一条，对相对路径匹配）</legend>
+      <textarea id="cfgExcludes" rows="8" spellcheck="false"></textarea>
+      <div class="hint">支持 * ** ? [abc]，** 跨目录。保存后下一次同步按新规则处理。</div>
+    </fieldset>
+    <fieldset>
+      <legend>机器人本地多余文件</legend>
+      <label><input type="radio" name="delpol" value="keep"> 保留</label>
+      <label><input type="radio" name="delpol" value="safe"> 删除匹配以下规则的</label>
+      <label><input type="radio" name="delpol" value="all"> 全部删除</label>
+      <textarea id="cfgDeletable" rows="4" spellcheck="false"></textarea>
+    </fieldset>
+    <fieldset>
+      <legend>切块大小</legend>
+      <label><input type="checkbox" id="cfgAuto"> 按文件大小自动</label>
+      <select id="cfgSpec">
+        <option value="cdc:4096">cdc 4 KiB</option>
+        <option value="cdc:8192">cdc 8 KiB</option>
+        <option value="cdc:16384">cdc 16 KiB</option>
+        <option value="cdc:32768">cdc 32 KiB</option>
+        <option value="cdc:65536">cdc 64 KiB</option>
+        <option value="fixed:16384">固定 16 KiB（对照用）</option>
+      </select>
+    </fieldset>
+    <fieldset>
+      <legend>模拟带宽</legend>
+      <label>上行 B/s <input id="cfgUp" type="number" min="1000" step="1000"></label>
+      <label>下行 B/s <input id="cfgDown" type="number" min="1000" step="1000"></label>
+      <label>RTT ms <input id="cfgRTT" type="number" min="0" step="1"></label>
+    </fieldset>
+    <fieldset>
+      <legend>断网/丢包（自测用）</legend>
+      <label>每 N 秒断 <input id="cfgOutageEvery" type="number" min="0" step="1"></label>
+      <label>断 <input id="cfgOutageMin" type="number" min="0" step="1">–<input id="cfgOutageMax" type="number" min="0" step="1"> ms</label>
+      <label>每 N 包丢 1 个 <input id="cfgLoss" type="number" min="0" step="1"></label>
+      <label>每 N 秒改源文件 <input id="cfgSrcEdit" type="number" min="0" step="1"></label>
+      <label><input type="checkbox" id="cfgFaults"> 启用</label>
+    </fieldset>
+    <button id="btnSaveCfg" class="primary">保存设置</button>
+    <span id="cfgStatus" class="muted"></span>
+  </div>
+</section>
+
+<section id="tab-report" class="tabpane">
+  <div class="toolbar">
+    <span class="muted">每次同步结束后自动生成；含每台机器人每个文件同步前后的大小与校验值。</span>
+    <a class="button" href="/api/export" download>下载 CSV</a>
+  </div>
+  <div id="reportSummary" class="report-sum"></div>
+  <div class="tablewrap">
+  <table class="grid" id="reportTable">
+    <thead><tr><th>机器人</th><th>文件</th><th>动作</th><th>前大小</th><th>后大小</th><th>前校验</th><th>后校验</th><th>传输</th><th>复用</th><th>状态</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+</section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

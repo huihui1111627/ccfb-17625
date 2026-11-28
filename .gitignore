@@ -16,3 +16,14 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# Build artifacts
+/syncctl
+/syncctl.exe
+/artifacts/
+/.syncwork/
+/tmp/
+*.test
+
+# Editor
+.DS_Store
