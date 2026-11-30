@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>管廊机器人地图同步监控</title>
+<style>
+  :root { --bg:#0f1419; --panel:#1a2230; --fg:#d7e0ea; --dim:#7d8ba0; --green:#34c98e; --red:#e5534b; --blue:#4d9fff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  header { padding:12px 20px; background:var(--panel); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; }
+  button, .btn { background:var(--blue); color:#fff; border:0; border-radius:6px; padding:6px 14px; cursor:pointer; font-size:13px; text-decoration:none; }
+  button.ghost { background:#2a3547; }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { color:var(--dim); font-size:13px; }
+  nav { display:flex; gap:4px; padding:0 20px; background:var(--panel); border-bottom:1px solid #263145; }
+  nav a { padding:8px 14px; color:var(--dim); cursor:pointer; border-bottom:2px solid transparent; }
+  nav a.active { color:var(--fg); border-bottom-color:var(--blue); }
+  main { padding:16px 20px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+  .card { background:var(--panel); border-radius:8px; padding:12px 14px; }
+  .card h3 { margin:0 0 6px; font-size:14px; }
+  .card .speed { font-size:22px; color:var(--green); font-weight:600; }
+  .card .dim { color:var(--dim); font-size:12px; }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border-radius:8px; overflow:hidden; }
+  th, td { padding:6px 10px; text-align:left; font-size:13px; border-bottom:1px solid #232e40; white-space:nowrap; }
+  th { color:var(--dim); font-weight:500; cursor:default; }
+  tr:hover td { background:#202a3b; }
+  .tag { padding:1px 8px; border-radius:10px; font-size:12px; }
+  .t-ok { background:#14432f; color:var(--green); }
+  .t-diff, .t-would-delete { background:#4a3413; color:#e8a33d; }
+  .t-failed { background:#4a1d1a; color:var(--red); }
+  .t-unchanged, .t-kept { background:#263145; color:var(--dim); }
+  .t-deleted { background:#3d1f4a; color:#c07df0; }
+  .bar { display:inline-block; height:12px; min-width:120px; width:180px; background:#263145; border-radius:3px; overflow:hidden; vertical-align:middle; }
+  .bar i { display:block; height:100%; background:var(--green); }
+  canvas.segbar { width:100%; height:26px; background:#263145; border-radius:4px; display:block; }
+  .legend span { display:inline-block; margin-right:16px; font-size:12px; color:var(--dim); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+  select, input[type=text], textarea { background:#0d1219; color:var(--fg); border:1px solid #2a3547; border-radius:6px; padding:5px 8px; font-size:13px; }
+  textarea { width:100%; height:260px; font-family:Menlo,monospace; }
+  .row { display:flex; gap:10px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+  .panel { background:var(--panel); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .muted { color:var(--dim); }
+  #segInfo { font-size:13px; margin:8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚇 地下综合管廊 · 机器人地图/模型同步</h1>
+  <button onclick="triggerSync(false)">开始同步</button>
+  <button class="ghost" onclick="triggerSync(true)">仅比对(不传数据)</button>
+  <button class="ghost" onclick="demoMutate()">模拟源文件修改</button>
+  <a class="btn ghost" id="reportJson" href="/api/report" download>导出报告 JSON</a>
+  <a class="btn ghost" id="reportCsv" href="/api/report?fmt=csv" download>CSV</a>
+  <span id="status"></span>
+</header>
+<nav id="tabs">
+  <a data-tab="overview" class="active">总览</a>
+  <a data-tab="files">文件状态</a>
+  <a data-tab="segs">块分布</a>
+  <a data-tab="history">历史耗时</a>
+  <a data-tab="bench">块大小对比</a>
+  <a data-tab="config">配置</a>
+</nav>
+<main>
+  <section id="tab-overview">
+    <div class="cards" id="robotCards"></div>
+    <p class="muted" id="lastSync"></p>
+  </section>
+
+  <section id="tab-files" style="display:none">
+    <div class="row">
+      <label>机器人 <select id="fileRobot"></select></label>
+      <label>筛选 <input type="text" id="fileFilter" placeholder="路径包含..." oninput="renderFiles()"></label>
+      <span class="muted" id="filesMeta"></span>
+    </div>
+    <table><thead><tr>
+      <th>文件</th><th>状态</th><th>大小</th><th>本次传输</th><th>比整份省</th><th>复用基准</th><th>耗时</th><th>复用比例</th>
+    </tr></thead><tbody id="fileRows"></tbody></table>
+  </section>
+
+  <section id="tab-segs" style="display:none">
+    <div class="row">
+      <label>机器人 <select id="segRobot"></select></label>
+      <label>文件 <select id="segFile"></select></label>
+    </div>
+    <div class="panel">
+      <div class="legend">
+        <span><i style="background:var(--green)"></i>复用本地已有数据</span>
+        <span><i style="background:var(--red)"></i>本次新传输</span>
+      </div>
+      <canvas id="segCanvas" class="segbar"></canvas>
+      <div id="segInfo" class="muted">选择一个同步过的文件查看块分布</div>
+    </div>
+  </section>
+
+  <section id="tab-history" style="display:none">
+    <div class="row">
+      <label>机器人 <select id="histRobot"><option value="">全部</option></select></label>
+      <label>文件 <input type="text" id="histPath" placeholder="路径包含..."></label>
+      <button class="ghost" onclick="renderHistory()">查询</button>
+      <button class="ghost" onclick="histSortSlow=!histSortSlow;renderHistory()">按耗时排序(找最慢)</button>
+    </div>
+    <table><thead><tr>
+      <th>时间/轮次</th><th>机器人</th><th>文件</th><th>状态</th><th>耗时</th><th>传输量</th><th>签名ms</th><th>匹配ms</th><th>重传</th>
+    </tr></thead><tbody id="histRows"></tbody></table>
+  </section>
+
+  <section id="tab-bench" style="display:none">
+    <div class="row">
+      <label>文件 <select id="benchFile"></select></label>
+      <button onclick="runBench()">对比块大小</button>
+      <span class="muted">以 robot-1 本地文件为基准, 对比不同块大小下的传输量与计算耗时</span>
+    </div>
+    <div class="panel"><canvas id="benchCanvas" style="width:100%;height:220px"></canvas></div>
+    <table><thead><tr>
+      <th>块大小</th><th>块数</th><th>签名字节</th><th>需新传字节</th><th>合计传输</th><th>签名耗时</th><th>匹配耗时</th>
+    </tr></thead><tbody id="benchRows"></tbody></table>
+  </section>
+
+  <section id="tab-config" style="display:none">
+    <p class="muted">chunkSize=0 表示按文件大小自动选块; exclude 支持 * 和 ** 通配; deleteExtra 决定机器人多余文件删除还是保留。保存后下一轮同步生效。</p>
+    <textarea id="cfgText"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button onclick="saveConfig()">保存配置</button>
+      <span id="cfgMsg" class="muted"></span>
+    </div>
+  </section>
+</main>
+<script>
+let overview = null, filesData = null, histSortSlow = false;
+
+function fmtB(n){ if(n==null)return '-'; const u=['B','KB','MB','GB']; let i=0; n=Number(n);
+  while(n>=1024&&i<u.length-1){n/=1024;i++;} return n.toFixed(n>=100||i==0?0:1)+' '+u[i]; }
+function fmtMs(ms){ if(ms==null)return '-'; if(ms<1000)return ms+' ms'; return (ms/1000).toFixed(1)+' s'; }
+async function jget(u){ const r=await fetch(u); return r.json(); }
+async function jpost(u,body){ const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):null}); return r.json(); }
+
+// tabs
+document.querySelectorAll('#tabs a').forEach(a=>{
+  a.onclick=()=>{
+    document.querySelectorAll('#tabs a').forEach(x=>x.classList.remove('active'));
+    a.classList.add('active');
+    document.querySelectorAll('main section').forEach(s=>s.style.display='none');
+    document.getElementById('tab-'+a.dataset.tab).style.display='';
+    onTab(a.dataset.tab);
+  };
+});
+function onTab(t){
+  if(t==='files') loadFiles();
+  if(t==='segs') loadSegTab();
+  if(t==='history') renderHistory();
+  if(t==='bench') loadBenchFiles();
+  if(t==='config') loadConfig();
+}
+
+async function refresh(){
+  overview = await jget('/api/overview');
+  const st = document.getElementById('status');
+  st.textContent = overview.running ? ('同步中... 第'+overview.seq+'轮') :
+    (overview.lastSyncId? ('最近一轮 #'+overview.lastSyncId+(overview.lastDry?'(仅比对)':'')+' 耗时 '+fmtMs(overview.lastMs)) : '尚未同步');
+  document.getElementById('reportJson').href = '/api/report';
+  document.getElementById('reportCsv').href = '/api/report?fmt=csv';
+  const cards = document.getElementById('robotCards');
+  cards.innerHTML = overview.robots.map(r=>`
+    <div class="card"><h3>${r.id}</h3>
+      <div class="speed">${fmtB(r.speedBps)}/s</div>
+      <div class="dim">${r.state}${r.file?': '+r.file:''}</div>
+      <div class="dim">累计传输 ${fmtB(r.totalBytes)}</div>
+    </div>`).join('');
+  document.getElementById('lastSync').textContent =
+    '排除规则: '+(overview.config.exclude||[]).join(', ')+' | 块大小: '+(overview.config.chunkSize||'自动')+
+    ' | 多余文件: '+(overview.config.deleteExtra?'删除':'保留');
+  // 填充机器人下拉
+  for(const id of ['fileRobot','segRobot','histRobot']){
+    const sel=document.getElementById(id);
+    const cur=sel.value;
+    const opts=overview.robots.map(r=>r.id);
+    sel.innerHTML=(id==='histRobot'?'<option value="">全部</option>':'')+opts.map(o=>`<option>${o}</option>`).join('');
+    if(cur&&opts.includes(cur)) sel.value=cur;
+  }
+}
+
+async function triggerSync(dry){ await jpost('/api/sync?dry='+(dry?1:0)); setTimeout(refresh,300); }
+async function demoMutate(){ await jpost('/api/mutate'); }
+
+// ---- 文件状态 ----
+async function loadFiles(){
+  const robot=document.getElementById('fileRobot').value||'';
+  filesData = await jget('/api/files?robot='+encodeURIComponent(robot));
+  renderFiles();
+}
+function renderFiles(){
+  if(!filesData) return;
+  const f=(document.getElementById('fileFilter').value||'').toLowerCase();
+  document.getElementById('filesMeta').textContent =
+    `第 ${filesData.syncId} 轮${filesData.dry?'(仅比对,未传数据)':''} · ${filesData.robot} · 本轮传输 ${fmtB(filesData.bytesSent)} · 耗时 ${fmtMs(filesData.durationMs)}`;
+  const rows=(filesData.files||[]).filter(x=>!f||x.path.toLowerCase().includes(f));
+  document.getElementById('fileRows').innerHTML=rows.map(x=>{
+    const saved = x.size>0 && x.action!=='unchanged' ? Math.max(0,100*(1-x.sentBytes/x.size)) : (x.action==='unchanged'?100:0);
+    const reuseRatio = x.size>0 ? x.reusedBytes/x.size : 0;
+    return `<tr>
+      <td title="${x.path}">${x.path}</td>
+      <td><span class="tag t-${x.action}">${x.action}</span>${x.error?' <span class="muted" title="'+x.error+'">⚠</span>':''}</td>
+      <td>${fmtB(x.size)}</td>
+      <td>${x.action==='unchanged'?'-':fmtB(x.sentBytes)}</td>
+      <td>${x.action==='unchanged'?'-':saved.toFixed(1)+'%'}</td>
+      <td class="muted">${x.basis||'-'}</td>
+      <td>${x.action==='unchanged'?'-':fmtMs(x.durationMs)}</td>
+      <td>${x.action==='unchanged'?'-':`<span class="bar"><i style="width:${(reuseRatio*100).toFixed(1)}%"></i></span> ${(reuseRatio*100).toFixed(0)}%`}</td>
+    </tr>`;
+  }).join('');
+}
+
+// ---- 块分布 ----
+async function loadSegTab(){
+  const robot=document.getElementById('segRobot').value||'robot-1';
+  const d=await jget('/api/files?robot='+encodeURIComponent(robot));
+  const sel=document.getElementById('segFile');
+  const withSegs=(d.files||[]).filter(x=>x.segs&&x.segs.length);
+  sel.innerHTML=withSegs.map(x=>`<option value="${x.path}">${x.path}</option>`).join('');
+  sel.onchange=()=>drawSegs(withSegs.find(x=>x.path===sel.value));
+  if(withSegs.length) drawSegs(withSegs.find(x=>x.path===sel.value)||withSegs[0]);
+  else document.getElementById('segInfo').textContent='暂无带块分布的文件(先跑一轮有变化的同步)';
+}
+function drawSegs(f){
+  if(!f) return;
+  const cv=document.getElementById('segCanvas');
+  const W=cv.clientWidth||800, H=26; cv.width=W*2; cv.height=H*2;
+  const ctx=cv.getContext('2d'); ctx.scale(2,2);
+  const total=f.size||1;
+  for(const s of f.segs){
+    ctx.fillStyle=s.reused?'#34c98e':'#e5534b';
+    const x=s.off/total*W, w=Math.max(0.6, s.len/total*W);
+    ctx.fillRect(x,0,w,H);
+  }
+  document.getElementById('segInfo').innerHTML =
+    `<b>${f.path}</b> · 大小 ${fmtB(f.size)} · 块大小 ${f.chunk} · 基准文件: ${f.basis||'无(全量新传)'} · `+
+    `复用 ${fmtB(f.reusedBytes)} / 新传 ${fmtB(f.literalBytes)} · 实际链路传输 ${fmtB(f.sentBytes)} · 比整份省 ${(100*(1-f.sentBytes/f.size)).toFixed(1)}%`;
+}
+
+// ---- 历史 ----
+async function renderHistory(){
+  const r=document.getElementById('histRobot').value, p=document.getElementById('histPath').value;
+  let rows=await jget('/api/history?robot='+encodeURIComponent(r)+'&path='+encodeURIComponent(p));
+  if(histSortSlow) rows=rows.slice().sort((a,b)=>b.durationMs-a.durationMs);
+  document.getElementById('histRows').innerHTML=rows.map(x=>`<tr>
+    <td>#${x.syncId}</td><td>${x.robot}</td><td>${x.path}</td>
+    <td><span class="tag t-${x.action}">${x.action}</span></td>
+    <td>${fmtMs(x.durationMs)}</td><td>${fmtB(x.sentBytes)}</td>
+    <td>${x.sigMs||'-'}</td><td>${x.matchMs||'-'}</td><td>${x.retries||''}</td>
+  </tr>`).join('');
+}
+
+// ---- 块大小对比 ----
+async function loadBenchFiles(){
+  const files=await jget('/api/centerfiles');
+  const sel=document.getElementById('benchFile');
+  sel.innerHTML=files.map(f=>`<option value="${f.path}">${f.path} (${fmtB(f.size)})</option>`).join('');
+}
+async function runBench(){
+  const p=document.getElementById('benchFile').value;
+  const res=await jget('/api/chunkbench?path='+encodeURIComponent(p));
+  if(res.error){ alert(res.error); return; }
+  document.getElementById('benchRows').innerHTML=res.map(x=>`<tr>
+    <td>${fmtB(x.chunk)}</td><td>${x.blocks}</td><td>${fmtB(x.sigBytes)}</td>
+    <td>${fmtB(x.literalBytes)}</td><td>${fmtB(x.totalBytes)}</td>
+    <td>${fmtMs(x.sigMs)}</td><td>${fmtMs(x.matchMs)}</td></tr>`).join('');
+  const cv=document.getElementById('benchCanvas');
+  const W=cv.clientWidth||800,H=220; cv.width=W*2; cv.height=H*2;
+  const ctx=cv.getContext('2d'); ctx.scale(2,2); ctx.clearRect(0,0,W,H);
+  const maxB=Math.max(...res.map(x=>x.totalBytes)), maxT=Math.max(...res.map(x=>x.sigMs+x.matchMs),1);
+  const bw=W/res.length*0.35;
+  res.forEach((x,i)=>{
+    const cx=W/res.length*(i+0.5);
+    const bh=x.totalBytes/maxB*(H-40);
+    ctx.fillStyle='#4d9fff'; ctx.fillRect(cx-bw-2,H-20-bh,bw,bh);
+    const th=(x.sigMs+x.matchMs)/maxT*(H-40);
+    ctx.fillStyle='#e8a33d'; ctx.fillRect(cx+2,H-20-th,bw,th);
+    ctx.fillStyle='#d7e0ea'; ctx.font='11px sans-serif'; ctx.textAlign='center';
+    ctx.fillText(fmtB(x.chunk),cx,H-6);
+  });
+  ctx.fillStyle='#4d9fff'; ctx.fillText('■ 传输字节',60,14);
+  ctx.fillStyle='#e8a33d'; ctx.fillText('■ 计算耗时',150,14);
+}
+
+// ---- 配置 ----
+async function loadConfig(){
+  const c=await jget('/api/config');
+  document.getElementById('cfgText').value=JSON.stringify(c,null,2);
+}
+async function saveConfig(){
+  let c; try{ c=JSON.parse(document.getElementById('cfgText').value); }catch(e){ alert('JSON 格式错误: '+e); return; }
+  const r=await jpost('/api/config',c);
+  document.getElementById('cfgMsg').textContent=r.note||r.error||'';
+  refresh();
+}
+
+document.getElementById('fileRobot').onchange=loadFiles;
+document.getElementById('segRobot').onchange=loadSegTab;
+refresh(); setInterval(refresh,1000);
+setInterval(()=>{ if(document.getElementById('tab-files').style.display!=='none') loadFiles(); },3000);
+</script>
+</body>
+</html>
